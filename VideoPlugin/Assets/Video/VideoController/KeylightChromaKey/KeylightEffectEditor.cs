@@ -19,6 +19,7 @@ namespace GameApp.UIComponent
         private bool _foldSpill = true;
         private bool _foldView = true;
         private bool _foldIO = false;
+        private bool _foldOutput = true;
 
         // ---- 序列化属性 ----
         // Screen Settings
@@ -46,6 +47,11 @@ namespace GameApp.UIComponent
 
         // View
         private SerializedProperty _viewMode;
+
+        // Output
+        private SerializedProperty _renderAtDisplayResolution;
+        private SerializedProperty _maxOutputScale;
+        private SerializedProperty _minOutputScale;
 
         //// IO
         //private SerializedProperty _sourceTexture;
@@ -104,6 +110,11 @@ namespace GameApp.UIComponent
 
             // View
             _viewMode = serializedObject.FindProperty(keyLightField + "viewMode");
+
+            // Output
+            _renderAtDisplayResolution = serializedObject.FindProperty(keyLightField + "renderAtDisplayResolution");
+            _maxOutputScale = serializedObject.FindProperty(keyLightField + "maxOutputScale");
+            _minOutputScale = serializedObject.FindProperty(keyLightField + "minOutputScale");
 
             //// IO
             //_sourceTexture = serializedObject.FindProperty(keyLightField + "sourceTexture");
@@ -236,7 +247,7 @@ namespace GameApp.UIComponent
                     sampleModeHint = "🙂 x2降采样（性能较好）";
                 else if (_drawSampleMode.enumValueIndex == 2)
                     sampleModeHint = "😄 x4降采样（性能好）";
-                else if(_screenDespotWhite.enumValueIndex == 3)
+                else if(_drawSampleMode.enumValueIndex == 3)
                     sampleModeHint = "😎 x8降采样（性能最佳）";
 
                 EditorGUILayout.HelpBox(sampleModeHint, MessageType.None);
@@ -308,15 +319,29 @@ namespace GameApp.UIComponent
 
         private void DrawIOSection()
         {
-            //_foldIO = EditorGUILayout.Foldout(_foldIO, "Input/Output 输入输出", true, _foldoutHeaderStyle);
-            //if (_foldIO)
-            //{
-            //    EditorGUI.indentLevel++;
+            _foldOutput = EditorGUILayout.Foldout(_foldOutput, "Output 输出设置", true, _foldoutHeaderStyle);
+            if (_foldOutput)
+            {
+                EditorGUI.indentLevel++;
 
-            //    EditorGUILayout.PropertyField(_sourceTexture, new GUIContent("Source 源纹理"));
-            //    EditorGUILayout.PropertyField(_outputTexture, new GUIContent("Output 输出纹理"));
-            //    EditorGUI.indentLevel--;
-            //}
+                if (_renderAtDisplayResolution != null)
+                    EditorGUILayout.PropertyField(_renderAtDisplayResolution, new GUIContent("按显示像素合成"));
+
+                if (_renderAtDisplayResolution != null && _renderAtDisplayResolution.boolValue)
+                {
+                    EditorGUILayout.HelpBox("遮罩/合成按 UI 实际显示的设备像素生成（不超过下面的上限）。\n高分屏上抠像边缘不会再被放大糊化；低分屏上会先降到视频分辨率。", MessageType.None);
+                    if (_maxOutputScale != null)
+                        EditorGUILayout.Slider(_maxOutputScale, 1f, 4f, new GUIContent("Max Scale 分辨率上限倍数"));
+                    if (_minOutputScale != null)
+                        EditorGUILayout.Slider(_minOutputScale, 0.2f, 1f, new GUIContent("Min Scale 分辨率下限倍数"));
+                }
+                else
+                {
+                    EditorGUILayout.HelpBox("关闭后将回退为视频分辨率合成（旧行为），高分屏上视频被放大时边缘可能发糊。", MessageType.Warning);
+                }
+
+                EditorGUI.indentLevel--;
+            }
         }
 
         private void DrawButtons()

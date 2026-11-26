@@ -144,6 +144,22 @@ namespace GameApp.UIComponent
         public ViewMode viewMode = ViewMode.FinalResult;
 
         // =================================================================
+        // 输出设置 (Output)
+        // =================================================================
+        [Header("Output 输出设置")]
+
+        [Tooltip("按 UI 实际显示的设备像素合成遮罩。开启后抠像按设备像素计算，避免高分屏把视频分辨率放大导致边缘发糊")]
+        public bool renderAtDisplayResolution = true;
+
+        [Tooltip("输出分辨率上限 = 视频分辨率 × 该倍数（高分屏上小视频过度放大只会浪费性能）")]
+        [Range(1f, 4f)]
+        public float maxOutputScale = 2f;
+
+        [Tooltip("输出分辨率下限 = 视频分辨率 × 该倍数（UI 显示区域很小时避免过度降质）")]
+        [Range(0.2f, 1f)]
+        public float minOutputScale = 0.5f;
+
+        // =================================================================
         // 内部变量
         // =================================================================
         RenderTexture               m_outputTexture;
@@ -164,7 +180,11 @@ namespace GameApp.UIComponent
         {
             if (source == null) return;
 
-            RenderTexture dest = GetOutputTexture(source.width, source.height);
+            int width = source.width;
+            int height = source.height;
+            ResolveOutputSize(source, rawImage, ref width, ref height);
+
+            RenderTexture dest = GetOutputTexture(width, height);
             if (dest == null) return;
 
             Process(source, dest);
@@ -173,6 +193,38 @@ namespace GameApp.UIComponent
             {
                 rawImage.texture = dest;
             }
+        }
+        //-----------------------------------------------------------
+        /// <summary>
+        /// 计算合成/遮罩的工作分辨率（默认 = UI 实际显示的设备像素）。
+        /// 之前整条链路按视频分辨率跑，结果再被 RawImage 双线性放大到设备像素，
+        /// 高分屏上 alpha 边缘会被插值拉宽成糊边；这里直接按显示像素来算。
+        /// </summary>
+        private void ResolveOutputSize(Texture source, UnityEngine.UI.RawImage rawImage, ref int width, ref int height)
+        {
+            if (!renderAtDisplayResolution || rawImage == null) return;
+
+            Rect rect = rawImage.rectTransform.rect;
+            Canvas canvas = rawImage.canvas;
+            // WorldSpace 下 rect*scaleFactor 不是像素，直接退回视频分辨率
+            if (canvas == null || canvas.renderMode == RenderMode.WorldSpace) return;
+            float scale = canvas.scaleFactor > 0f ? canvas.scaleFactor : 1f;
+
+            float pixelsW = Mathf.Abs(rect.width) * scale;
+            float pixelsH = Mathf.Abs(rect.height) * scale;
+            if (pixelsW < 16f || pixelsH < 16f) return; // 布局还没算好，先用视频分辨率
+
+            int loW = Mathf.Max(16, Mathf.RoundToInt(source.width * minOutputScale));
+            int loH = Mathf.Max(16, Mathf.RoundToInt(source.height * minOutputScale));
+            int hiW = Mathf.CeilToInt(source.width * Mathf.Max(1f, maxOutputScale));
+            int hiH = Mathf.CeilToInt(source.height * Mathf.Max(1f, maxOutputScale));
+
+            // 显示区域不可能比屏幕还大
+            if (Screen.width > 0) hiW = Mathf.Min(hiW, Screen.width);
+            if (Screen.height > 0) hiH = Mathf.Min(hiH, Screen.height);
+
+            width = Mathf.Clamp(Mathf.RoundToInt(pixelsW), Mathf.Min(loW, hiW), hiW);
+            height = Mathf.Clamp(Mathf.RoundToInt(pixelsH), Mathf.Min(loH, hiH), hiH);
         }
         //-----------------------------------------------------------
         public void Initialize()
@@ -223,8 +275,21 @@ namespace GameApp.UIComponent
             if (m_outputTexture != null)
                 return m_outputTexture;
 
-            // 自动创建输出 RenderTexture
-            if (m_autoOutputRT == null || m_autoOutputRT.width != width || m_autoOutputRT.height != height)
+            int maxSize = Mathf.Max(16, SystemInfo.maxTextureSize);
+            width = Mathf.Clamp(width, 16, maxSize);
+            height = Mathf.Clamp(height, 16, maxSize);
+
+            // 尺寸量化 + 迟滞：面板尺寸动画、Canvas 重建时不要每帧重建 RT
+            bool needCreate = m_autoOutputRT == null;
+            if (!needCreate)
+            {
+                int qw = QuantizeTextureSize(width);
+                int qh = QuantizeTextureSize(height);
+                needCreate = Mathf.Abs(m_autoOutputRT.width - qw) > Mathf.Max(32, qw / 4) ||
+                             Mathf.Abs(m_autoOutputRT.height - qh) > Mathf.Max(32, qh / 4);
+            }
+
+            if (needCreate)
             {
                 if (m_autoOutputRT != null)
                 {
@@ -233,15 +298,28 @@ namespace GameApp.UIComponent
                         Object.Destroy(m_autoOutputRT);
                     else
                         Object.DestroyImmediate(m_autoOutputRT);
+                    m_autoOutputRT = null;
                 }
 
-                m_autoOutputRT = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32);
+                m_autoOutputRT = new RenderTexture(QuantizeTextureSize(width), QuantizeTextureSize(height), 0, RenderTextureFormat.ARGB32);
                 m_autoOutputRT.name = "KeylightOutput";
                 m_autoOutputRT.filterMode = FilterMode.Bilinear;
                 m_autoOutputRT.Create();
+
+#if USE_DEBUG
+                Debug.LogFormat("[Keylight] 输出分辨率重建: {0}x{1}（遮罩/合成按此分辨率执行）", m_autoOutputRT.width, m_autoOutputRT.height);
+#endif
             }
 
             return m_autoOutputRT;
+        }
+        //-----------------------------------------------------------
+        /// <summary>
+        /// RT 尺寸按 16 像素对齐，避免 UI 尺寸微小变化导致 RT 反复重建
+        /// </summary>
+        private static int QuantizeTextureSize(int size)
+        {
+            return Mathf.Max(16, (size + 15) / 16 * 16);
         }
         //-----------------------------------------------------------
         public RenderTexture GetCurrentOutput()
@@ -249,22 +327,30 @@ namespace GameApp.UIComponent
             if (m_outputTexture != null) return m_outputTexture;
             return m_autoOutputRT;
         }
-        public static bool Mass = true;
-        public static bool Clip = true;
-        public static bool ScreenSoftness = true;
-        public static bool Shrink = true;
-        public static bool Despot = true;
-        public static bool Blur = true;
-        public static ViewMode ViewModeType = ViewMode.FinalResult;
         //-----------------------------------------------------------
         public void Process(Texture source, RenderTexture destination)
         {
             if (!m_initialized) Initialize();
             if (m_material == null || source == null || destination == null) return;
 
-            int width = source.width;
-            int height = source.height;
-            switch (drawSampleMode)
+            int videoWidth = Mathf.Max(1, source.width);
+            int videoHeight = Mathf.Max(1, source.height);
+
+            // ---- 工作分辨率（遮罩）----
+            // 取 max(输出分辨率, 视频分辨率)：
+            //  · 输出比视频大（高分屏/2K 屏）→ 遮罩按设备像素生成，alpha 边缘就是设备像素精度，
+            //    不会再被 RawImage 双线性放大一次（高分屏糊边的主因）；
+            //  · 输出比视频小（小尺寸控件）→ 保持视频分辨率，避免降采样导致遮罩出现噪点。
+            // shader 的每个 pass 都是按“目标 RT”逐像素执行的，所以这里只改 RT 尺寸就等价于
+            // “先把画面放大到设备分辨率，再逐设备像素抠像”。
+            int maxSize = Mathf.Max(16, SystemInfo.maxTextureSize);
+            int width = Mathf.Min(Mathf.Max(Mathf.Max(1, destination.width), videoWidth), maxSize);
+            int height = Mathf.Min(Mathf.Max(Mathf.Max(1, destination.height), videoHeight), maxSize);
+
+            // 半径类参数（柔化/收缩）语义是“视频像素”，换算到工作分辨率后视觉宽度不随输出分辨率变化
+            float pixelScale = (float)height / videoHeight;
+
+            switch(drawSampleMode)
             {
                 case DownSampleMode.x2:
                     width /= 2;
@@ -276,114 +362,79 @@ namespace GameApp.UIComponent
                     break;
                 case DownSampleMode.x8:
                     width /= 8;
+                    height /= 8;
                     break;
             }
-            if(!Blur && !Mass && !Clip && !ScreenSoftness && !Shrink && !Despot)
-            {
-                Graphics.Blit(source, destination);
-                return;
-            }
+            width = Mathf.Max(1, width);
+            height = Mathf.Max(1, height);
 
             // 设置公共 Shader 参数
-            SetShaderParams();
+            SetShaderParams(pixelScale);
 
             // ---- Step 1: 预模糊 (Screen Pre-blur) ----
+            // 仍在视频分辨率上做，避免“先放大再模糊”既慢又更容易糊
             RenderTexture preBlurred = null;
-            if (Blur)
+            if (screenPreBlur > 0.01f)
             {
-                if (screenPreBlur > 0.01f)
-                {
-                    preBlurred = DoBlur(source, width, height, screenPreBlur);
-                }
+                preBlurred = DoBlur(source, videoWidth, videoHeight, screenPreBlur);
             }
-
 
             Texture matteSource = preBlurred != null ? (Texture)preBlurred : source;
 
-            RenderTexture matteRT;
-            if (Mass)
-            {
-                // ---- Step 2: 生成遮罩 (Generate Matte) ----
-                matteRT = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32);
-                UnityEngine.Profiling.Profiler.BeginSample("Generate Matte");
-                Graphics.Blit(matteSource, matteRT, m_material, PASS_GENERATE_MATTE);
-                UnityEngine.Profiling.Profiler.EndSample();
-            }
-            else
-            {
-                matteRT = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32);
-                Graphics.Blit(matteSource, matteRT);
-            }
-
+            // ---- Step 2: 生成遮罩 (Generate Matte) ----
+            // matteSource 是视频分辨率，这里向 width×height 放大采样，
+            // 等价于“先把画面放大到设备分辨率，再逐设备像素抠像”
+            RenderTexture matteRT = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32);
+            Graphics.Blit(matteSource, matteRT, m_material, PASS_GENERATE_MATTE);
 
             // 释放预模糊临时纹理
             if (preBlurred != null)
                 RenderTexture.ReleaseTemporary(preBlurred);
 
-            if(Clip)
+            // ---- Step 3: 遮罩裁切 (Clip Black / Clip White) ----
+            RenderTexture clippedRT = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32);
+            Graphics.Blit(matteRT, clippedRT, m_material, PASS_MATTE_CLIP);
+            RenderTexture.ReleaseTemporary(matteRT);
+            matteRT = clippedRT;
+
+            // ---- Step 4: 遮罩柔化 (Screen Softness) ----
+            if (screenSoftness > 0.01f)
             {
-                // ---- Step 3: 遮罩裁切 (Clip Black / Clip White) ----
-                RenderTexture clippedRT = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32);
-                UnityEngine.Profiling.Profiler.BeginSample("Clip Black/White");
-                Graphics.Blit(matteRT, clippedRT, m_material, PASS_MATTE_CLIP);
-                UnityEngine.Profiling.Profiler.EndSample();
+                // 半径按视频像素语义换算：柔化宽度不随输出分辨率变化
+                RenderTexture softened = DoBlur(matteRT, width, height, screenSoftness * pixelScale);
                 RenderTexture.ReleaseTemporary(matteRT);
-                matteRT = clippedRT;
+                matteRT = softened;
             }
 
-
-            if(ScreenSoftness)
+            // ---- Step 5: 收缩/扩展 (Shrink/Grow) ----
+            if (Mathf.Abs(screenShrinkGrow) > 0.01f)
             {
-                // ---- Step 4: 遮罩柔化 (Screen Softness) ----
-                if (screenSoftness > 0.01f)
-                {
-                    UnityEngine.Profiling.Profiler.BeginSample("Screen Softness");
-                    RenderTexture softened = DoBlur(matteRT, width, height, screenSoftness);
-                    RenderTexture.ReleaseTemporary(matteRT);
-                    matteRT = softened;
-                    UnityEngine.Profiling.Profiler.EndSample();
-                }
+                RenderTexture shrunkRT = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32);
+                Graphics.Blit(matteRT, shrunkRT, m_material, PASS_SHRINK_GROW);
+                RenderTexture.ReleaseTemporary(matteRT);
+                matteRT = shrunkRT;
             }
 
-            if(Shrink)
+            // ---- Step 6: 去斑点 (Despot) ----
+            if (screenDespotBlack > 0.01f || screenDespotWhite > 0.01f)
             {
-                // ---- Step 5: 收缩/扩展 (Shrink/Grow) ----
-                if (Mathf.Abs(screenShrinkGrow) > 0.01f)
-                {
-                    RenderTexture shrunkRT = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32);
-                    UnityEngine.Profiling.Profiler.BeginSample("Shrink/Grow");
-                    Graphics.Blit(matteRT, shrunkRT, m_material, PASS_SHRINK_GROW);
-                    UnityEngine.Profiling.Profiler.EndSample();
-                    RenderTexture.ReleaseTemporary(matteRT);
-                    matteRT = shrunkRT;
-                }
-            }
-
-            if (Despot)
-            {
-                // ---- Step 6: 去斑点 (Despot) ----
-                if (screenDespotBlack > 0.01f || screenDespotWhite > 0.01f)
-                {
-                    RenderTexture despottedRT = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32);
-                    UnityEngine.Profiling.Profiler.BeginSample("Despot");
-                    Graphics.Blit(matteRT, despottedRT, m_material, PASS_DESPOT);
-                    UnityEngine.Profiling.Profiler.EndSample();
-                    RenderTexture.ReleaseTemporary(matteRT);
-                    matteRT = despottedRT;
-                }
+                RenderTexture despottedRT = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32);
+                Graphics.Blit(matteRT, despottedRT, m_material, PASS_DESPOT);
+                RenderTexture.ReleaseTemporary(matteRT);
+                matteRT = despottedRT;
             }
 
             // ---- Step 7: 最终合成 (Composite) ----
-            UnityEngine.Profiling.Profiler.BeginSample("Composite");
+            // 从原始视频纹理采样、往输出分辨率上合成（双线性放大只做这一次），
+            // 遮罩与输出同分辨率，1:1 采样，不会二次插值
             m_material.SetTexture(_MatteTexID, matteRT);
             Graphics.Blit(source, destination, m_material, PASS_COMPOSITE);
-            UnityEngine.Profiling.Profiler.EndSample();
 
             // 释放遮罩临时纹理
             RenderTexture.ReleaseTemporary(matteRT);
         }
         //-----------------------------------------------------------
-        private void SetShaderParams()
+        private void SetShaderParams(float pixelScale)
         {
             // Screen Settings
             m_material.SetColor(_ScreenColorID, screenColor);
@@ -393,7 +444,7 @@ namespace GameApp.UIComponent
             // Matte Processing
             m_material.SetFloat(_ClipBlackID, clipBlack / 100f);
             m_material.SetFloat(_ClipWhiteID, clipWhite / 100f);
-            m_material.SetFloat(_ShrinkGrowID, screenShrinkGrow);
+            m_material.SetFloat(_ShrinkGrowID, screenShrinkGrow * pixelScale);
             m_material.SetFloat(_DespotBlackID, screenDespotBlack / 100f);
             m_material.SetFloat(_DespotWhiteID, screenDespotWhite / 100f);
 
@@ -406,7 +457,7 @@ namespace GameApp.UIComponent
             m_material.SetFloat(_LumaCorrectionID, lumaCorrection / 100f);
 
             // View Mode
-            m_material.SetInt(_ViewModeID, (int)ViewModeType);
+            m_material.SetInt(_ViewModeID, (int)viewMode);
         }
         //-----------------------------------------------------------
         private RenderTexture DoBlur(Texture source, int width, int height, float blurSize)

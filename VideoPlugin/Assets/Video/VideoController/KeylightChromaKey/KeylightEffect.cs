@@ -2,7 +2,7 @@
 生成日期:	04:24:2026
 类    名: 	KeylightEffect
 作    者:	HappLI
-描    述:	支持: 色度抠像、遮罩处理、溢色抑制、多种视图模式
+描    述:	支持: 色度抠像、遮罩处理、边缘抗锯齿、溢色抑制、多种视图模式
             参考 AE Keylight 插件的 Unity 绿幕/蓝幕抠像效果组件
 *********************************************************************/
 using UnityEngine;
@@ -52,6 +52,10 @@ namespace GameApp.UIComponent
 
         static int _BlurSizeID = Shader.PropertyToID("_BlurSize");
         static int _BlurDirID = Shader.PropertyToID("_BlurDir");
+
+        static int _EdgeAAID = Shader.PropertyToID("_EdgeAA");
+        static int _EdgeAARadiusID = Shader.PropertyToID("_EdgeAARadius");
+        static int _EdgeAAThresholdID = Shader.PropertyToID("_EdgeAAThreshold");
 
         // =================================================================
         // 屏幕设置 (Screen Settings)
@@ -105,6 +109,23 @@ namespace GameApp.UIComponent
         [Tooltip("去白斑 - 移除遮罩中孤立的白色斑点 (默认0)")]
         [Range(0f, 100f)]
         public float screenDespotWhite = 0f;
+
+        // =================================================================
+        // 边缘抗锯齿 (Edge Anti-Aliasing)
+        // =================================================================
+        [Header("Edge AA 边缘抗锯齿")]
+
+        [Tooltip("边缘抗锯齿强度 - 只平滑遮罩的 0~1 过渡带，实心区域不受影响 (默认100)")]
+        [Range(0f, 100f)]
+        public float edgeAntiAliasing = 100f;
+
+        [Tooltip("抗锯齿采样半径（工作分辨率像素，1≈1个输出像素；越大越柔）")]
+        [Range(0.5f, 2f)]
+        public float edgeAARadius = 2f;
+
+        [Tooltip("边缘检测阈值 - 局部对比低于该值的平坦区域不参与抗锯齿，避免噪点被放大")]
+        [Range(0f, 50f)]
+        public float edgeAAThreshold = 5f;
 
         // =================================================================
         // 溢色抑制 (Spill Suppression)
@@ -174,7 +195,8 @@ namespace GameApp.UIComponent
         private const int PASS_MATTE_CLIP = 2;
         private const int PASS_SHRINK_GROW = 3;
         private const int PASS_DESPOT = 4;
-        private const int PASS_COMPOSITE = 5;
+        private const int PASS_EDGE_AA = 5;
+        private const int PASS_COMPOSITE = 6;
         //-----------------------------------------------------------
         public void Process(Texture source, UnityEngine.UI.RawImage rawImage)
         {
@@ -424,7 +446,20 @@ namespace GameApp.UIComponent
                 matteRT = despottedRT;
             }
 
-            // ---- Step 7: 最终合成 (Composite) ----
+            // ---- Step 7: 边缘抗锯齿 (Edge AA) ----
+            // 抗锯齿的目标是“输出像素级”的锯齿，所以只有在遮罩没有被降采样时才值得做。
+            // 开了 Down Sample 时遮罩本身是低分辨率，合成时会双线性放大，边缘已经平滑，
+            // 再在这个粗糙分辨率上做 3x3 平均只会让边缘额外发虚（1 texel = N 个输出像素）。
+            if (edgeAntiAliasing > 0.01f &&
+                width >= destination.width && height >= destination.height)
+            {
+                RenderTexture aaRT = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32);
+                Graphics.Blit(matteRT, aaRT, m_material, PASS_EDGE_AA);
+                RenderTexture.ReleaseTemporary(matteRT);
+                matteRT = aaRT;
+            }
+
+            // ---- Step 8: 最终合成 (Composite) ----
             // 从原始视频纹理采样、往输出分辨率上合成（双线性放大只做这一次），
             // 遮罩与输出同分辨率，1:1 采样，不会二次插值
             m_material.SetTexture(_MatteTexID, matteRT);
@@ -447,6 +482,11 @@ namespace GameApp.UIComponent
             m_material.SetFloat(_ShrinkGrowID, screenShrinkGrow * pixelScale);
             m_material.SetFloat(_DespotBlackID, screenDespotBlack / 100f);
             m_material.SetFloat(_DespotWhiteID, screenDespotWhite / 100f);
+
+            // Edge Anti-Aliasing
+            m_material.SetFloat(_EdgeAAID, edgeAntiAliasing / 100f);
+            m_material.SetFloat(_EdgeAARadiusID, Mathf.Max(0.01f, edgeAARadius));
+            m_material.SetFloat(_EdgeAAThresholdID, edgeAAThreshold / 100f);
 
             // Spill Suppression
             m_material.SetFloat(_SpillSuppressionID, spillSuppression / 100f);
@@ -554,6 +594,10 @@ namespace GameApp.UIComponent
             screenSoftness = 0f;
             screenDespotBlack = 0f;
             screenDespotWhite = 0f;
+
+            edgeAntiAliasing = 100f;
+            edgeAARadius = 1f;
+            edgeAAThreshold = 5f;
 
             spillSuppression = 100f;
             spillTolerance = 50f;

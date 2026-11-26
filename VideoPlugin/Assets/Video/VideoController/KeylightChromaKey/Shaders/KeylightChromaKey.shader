@@ -1,7 +1,7 @@
 // =============================================================================
 // KeylightChromaKey.shader
 // 参考 AE Keylight 插件实现的多 Pass 色度抠像 Shader
-// 包含: 高斯模糊、遮罩生成、遮罩处理、溢色抑制、合成输出
+// 包含: 高斯模糊、遮罩生成、遮罩处理、边缘抗锯齿、溢色抑制、合成输出
 // =============================================================================
 Shader "Hidden/KeylightChromaKey"
 {
@@ -47,6 +47,11 @@ Shader "Hidden/KeylightChromaKey"
     // Blur
     float _BlurSize;         // 模糊大小
     float2 _BlurDir;         // 模糊方向 (1,0)=水平, (0,1)=垂直
+
+    // Edge Anti-Aliasing
+    float _EdgeAA;           // 边缘抗锯齿强度 (0~1, 0=关闭)
+    float _EdgeAARadius;     // 采样半径（工作分辨率像素，约 1 像素 = 1 个输出像素）
+    float _EdgeAAThreshold;  // 边缘检测阈值 (0~1)，低于此对比度的平坦区域不做处理
 
     // Spill Suppression
     float _SpillSuppression;     // 溢色抑制强度 (0~1)
@@ -214,7 +219,11 @@ Shader "Hidden/KeylightChromaKey"
                 // 重映射
                 matte = (matte - clipB) / (clipW - clipB);
                 matte = saturate(matte);
-                if(matte < 0.5) matte =0;
+
+                // 注意: 这里绝对不能做 “matte < 0.5 → 0” 的硬阈值。
+                // 硬阈值会把 alpha 变成 1bit，遮罩边缘的 0~1 过渡带被完全砍掉，
+                // 合成后边缘就是硬邦邦的锯齿（尤其是放大/移动/非整数缩放时）。
+                // 低遮罩噪点请交给 Clip Black / Despot 处理，不要再在此处砍断渐变。
 
                 return float4(matte, matte, matte, 1.0);
             }
@@ -349,7 +358,63 @@ Shader "Hidden/KeylightChromaKey"
         }
 
         // =================================================================
-        // Pass 5: 最终合成 (溢色抑制 + 应用遮罩)
+        // Pass 5: 边缘抗锯齿 (Edge Anti-Aliasing)
+        // 输入: _MainTex (遮罩纹理)
+        // 输出: 边缘过渡带被平滑后的遮罩
+        // 思路: 只对“局部有明显对比”的边缘像素做 3x3 高斯加权平均，
+        //       用邻域覆盖率估计亚像素 alpha，实心/全透明区域保持原值，
+        //       所以不会像 Screen Softness 那样把整张遮罩和细节一起糊掉。
+        // =================================================================
+        Pass
+        {
+            Name "MatteEdgeAA"
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag_edgeAA
+            #pragma target 3.0
+
+            float4 frag_edgeAA(v2f i) : SV_Target
+            {
+                float center = tex2D(_MainTex, i.uv).r;
+
+                if (_EdgeAA < 0.001 || _EdgeAARadius < 0.01)
+                    return float4(center, center, center, 1.0);
+
+                // 采样半径按“工作分辨率像素”算，1 像素 ≈ 1 个输出像素，
+                // 抗锯齿宽度不会随视频/输出分辨率变化
+                float2 o = _MainTex_TexelSize.xy * _EdgeAARadius;
+
+                float sL = tex2D(_MainTex, i.uv + float2(-o.x, 0.0)).r;
+                float sR = tex2D(_MainTex, i.uv + float2( o.x, 0.0)).r;
+                float sB = tex2D(_MainTex, i.uv + float2(0.0, -o.y)).r;
+                float sT = tex2D(_MainTex, i.uv + float2(0.0,  o.y)).r;
+                float sLB = tex2D(_MainTex, i.uv + float2(-o.x, -o.y)).r;
+                float sLT = tex2D(_MainTex, i.uv + float2(-o.x,  o.y)).r;
+                float sRB = tex2D(_MainTex, i.uv + float2( o.x, -o.y)).r;
+                float sRT = tex2D(_MainTex, i.uv + float2( o.x,  o.y)).r;
+
+                // 局部最小/最大值 → 判断当前像素是否位于边缘
+                float mn = min(center, min(min(min(sL, sR), min(sB, sT)), min(min(sLB, sLT), min(sRB, sRT))));
+                float mx = max(center, max(max(max(sL, sR), max(sB, sT)), max(max(sLB, sLT), max(sRB, sRT))));
+
+                // 3x3 高斯加权平均 (权重 4/2/1，合计 16)，等价于 1 像素半径的覆盖率估计
+                float avg = (center * 4.0
+                           + (sL + sR + sB + sT) * 2.0
+                           + (sLB + sLT + sRB + sRT)) * (1.0 / 16.0);
+
+                // 局部对比度 → 边缘权重：平坦区域权重为 0，完全不参与抗锯齿。
+                // 对比度达到阈值 2 倍以上视为真正的边缘，做满强度处理。
+                float range = mx - mn;
+                float edge = saturate((range - _EdgeAAThreshold) / max(_EdgeAAThreshold, 0.02));
+
+                float aa = lerp(center, avg, edge * _EdgeAA);
+                return float4(aa, aa, aa, 1.0);
+            }
+            ENDCG
+        }
+
+        // =================================================================
+        // Pass 6: 最终合成 (溢色抑制 + 应用遮罩)
         // 输入: _MainTex = 原始源纹理, _MatteTex = 处理后的遮罩
         // 输出: RGBA (预乘Alpha 或 直通Alpha)
         // =================================================================

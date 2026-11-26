@@ -37,6 +37,11 @@ namespace GameApp.UIComponent
         private SerializedProperty _screenDespotBlack;
         private SerializedProperty _screenDespotWhite;
 
+        // Edge AA
+        private SerializedProperty _edgeAntiAliasing;
+        private SerializedProperty _edgeAARadius;
+        private SerializedProperty _edgeAAThreshold;
+
         // Spill Suppression
         private SerializedProperty _spillSuppression;
         private SerializedProperty _spillTolerance;
@@ -99,6 +104,11 @@ namespace GameApp.UIComponent
             _screenSoftness = serializedObject.FindProperty(keyLightField + "screenSoftness");
             _screenDespotBlack = serializedObject.FindProperty(keyLightField + "screenDespotBlack");
             _screenDespotWhite = serializedObject.FindProperty(keyLightField + "screenDespotWhite");
+
+            // Edge AA
+            _edgeAntiAliasing = serializedObject.FindProperty(keyLightField + "edgeAntiAliasing");
+            _edgeAARadius = serializedObject.FindProperty(keyLightField + "edgeAARadius");
+            _edgeAAThreshold = serializedObject.FindProperty(keyLightField + "edgeAAThreshold");
 
             // Spill Suppression
             _spillSuppression = serializedObject.FindProperty(keyLightField + "spillSuppression");
@@ -293,6 +303,21 @@ namespace GameApp.UIComponent
                 if(_screenDespotWhite.floatValue>0)
                 {
                     EditorGUILayout.HelpBox("去白斑会尝试修复白色区域的斑点，但过高可能导致边缘细节丢失\r\n有性能损耗", MessageType.Warning);
+                }
+
+                // ---- 边缘抗锯齿 ----
+                EditorGUILayout.Space(2);
+                EditorGUILayout.LabelField("Edge AA 边缘抗锯齿", EditorStyles.miniBoldLabel);
+                EditorGUILayout.Slider(_edgeAntiAliasing, 0f, 100f, new GUIContent("Strength 强度"));
+                if (_edgeAntiAliasing.floatValue > 0.01f)
+                {
+                    EditorGUILayout.Slider(_edgeAARadius, 0.5f, 2f, new GUIContent("Radius 半径"));
+                    EditorGUILayout.Slider(_edgeAAThreshold, 0f, 50f, new GUIContent("Threshold 边缘阈值"));
+                    EditorGUILayout.HelpBox("只平滑遮罩的 0~1 过渡带（抗锯齿），实心/透明区域和整张遮罩不会被模糊。\n半径≈1 输出像素时效果最自然；头发等极细结构可适当降低强度。", MessageType.None);
+                }
+                else
+                {
+                    EditorGUILayout.HelpBox("已关闭：遮罩边缘会保持硬边，缩放/移动时可能出现锯齿。", MessageType.Warning);
                 }
 
                 EditorGUI.indentLevel--;

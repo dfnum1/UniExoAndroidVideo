@@ -12,6 +12,7 @@
 using UnityEngine;
 using System.Collections.Generic;
 using System.IO;
+
 #if UNITY_EDITOR
 using System.Security.Cryptography;
 using System.Text;
@@ -24,6 +25,8 @@ namespace GameApp.Media
         GameObject m_pVideoRoot = null;
 
         List<IMediaPlayer> m_vVideos = null;
+        //! 播放器引用集合表：记录每个播放器当前的所有使用者id（UIVideo实例ID），集合为空时才允许真正释放播放器
+        Dictionary<IMediaPlayer, HashSet<int>> m_ownerMap = null;
         static VideoController ms_pInstance = null;
         public static VideoController Instance
         {
@@ -51,6 +54,7 @@ namespace GameApp.Media
 #endif
             m_pVideoRoot.hideFlags |= HideFlags.HideAndDontSave;
             m_vVideos = new List<IMediaPlayer>(2);
+            m_ownerMap = new Dictionary<IMediaPlayer, HashSet<int>>(2);
         }
         //------------------------------------------------------
         public static void PreLoadVideo(string strPath, bool isPersistentPath)
@@ -58,7 +62,7 @@ namespace GameApp.Media
             PlayVideo(strPath, isPersistentPath, false);
         }
         //------------------------------------------------------
-        public static IMediaPlayer PlayVideo(string strPath, bool isPersistentPath,  bool bAutoPlay = true)
+        public static IMediaPlayer PlayVideo(string strPath, bool isPersistentPath,  bool bAutoPlay = true, int owner = 0)
         {
 #if UNITY_EDITOR
             if (ms_pInstance == null && Application.isPlaying) Instance.Init();
@@ -68,11 +72,14 @@ namespace GameApp.Media
             if (ms_pInstance == null)
                 return null;
             if (ms_pInstance.m_vVideos == null) ms_pInstance.m_vVideos = new List<IMediaPlayer>(2);
+            if (ms_pInstance.m_ownerMap == null) ms_pInstance.m_ownerMap = new Dictionary<IMediaPlayer, HashSet<int>>(2);
             for (int i = 0; i < ms_pInstance.m_vVideos.Count; ++i)
             {
                 if(strPath.CompareTo(ms_pInstance.m_vVideos[i].GetVideoPath()) == 0)
                 {
                     if (bAutoPlay && !ms_pInstance.m_vVideos[i].IsPlaying()) ms_pInstance.m_vVideos[i].Play();
+                    //! 将使用者加入该播放器的引用集合
+                    if (owner != 0) ms_pInstance.AddOwner(ms_pInstance.m_vVideos[i], owner);
                     return ms_pInstance.m_vVideos[i];
                 }
             }
@@ -82,12 +89,13 @@ namespace GameApp.Media
             if (media.OpenVideoFromFile(strPath, isPersistentPath))
             {
                 ms_pInstance.m_vVideos.Add(media);
+                if (owner != 0) ms_pInstance.AddOwner(media, owner);
                 return media;
             }
             return null;
         }
         //------------------------------------------------------
-        public static IMediaPlayer PlayVideo(UnityEngine.Video.VideoClip clip, bool bAutoPlay = true)
+        public static IMediaPlayer PlayVideo(UnityEngine.Video.VideoClip clip, bool bAutoPlay = true, int owner = 0)
         {
 #if UNITY_EDITOR
             if (ms_pInstance == null && Application.isPlaying) Instance.Init();
@@ -96,12 +104,15 @@ namespace GameApp.Media
 #endif
             if (ms_pInstance == null || clip == null) return null;
             if (ms_pInstance.m_vVideos == null) ms_pInstance.m_vVideos = new List<IMediaPlayer>(2);
+            if (ms_pInstance.m_ownerMap == null) ms_pInstance.m_ownerMap = new Dictionary<IMediaPlayer, HashSet<int>>(2);
             string clipName = clip.name;
             for (int i = 0; i < ms_pInstance.m_vVideos.Count; ++i)
             {
                 if (clipName.CompareTo(ms_pInstance.m_vVideos[i].GetVideoPath()) == 0)
                 {
                     if (bAutoPlay && !ms_pInstance.m_vVideos[i].IsPlaying()) ms_pInstance.m_vVideos[i].Play();
+                    //! 将使用者加入该播放器的引用集合
+                    if (owner != 0) ms_pInstance.AddOwner(ms_pInstance.m_vVideos[i], owner);
                     return ms_pInstance.m_vVideos[i];
                 }
             }
@@ -112,9 +123,38 @@ namespace GameApp.Media
             if (media.OpenVideo(clip))
             {
                 ms_pInstance.m_vVideos.Add(media);
+                if (owner != 0) ms_pInstance.AddOwner(media, owner);
                 return media;
             }
             return null;
+        }
+        //------------------------------------------------------
+        //! 将使用者加入播放器的引用集合
+        void AddOwner(IMediaPlayer player, int owner)
+        {
+            if (m_ownerMap == null || player == null || owner == 0) return;
+            HashSet<int> set;
+            if (!m_ownerMap.TryGetValue(player, out set))
+            {
+                set = new HashSet<int>(2);
+                m_ownerMap[player] = set;
+            }
+            set.Add(owner);
+        }
+        //------------------------------------------------------
+        //! 将使用者从播放器的引用集合中移除，集合为空时返回true表示可释放
+        bool RemoveOwner(IMediaPlayer player, int owner)
+        {
+            if (m_ownerMap == null || player == null || owner == 0) return true;
+            HashSet<int> set;
+            if (!m_ownerMap.TryGetValue(player, out set)) return true;
+            set.Remove(owner);
+            if (set.Count <= 0)
+            {
+                m_ownerMap.Remove(player);
+                return true;
+            }
+            return false;
         }
         //------------------------------------------------------
         public static void StopVideo(string strPath)
@@ -124,6 +164,7 @@ namespace GameApp.Media
             {
                 if (strPath.CompareTo(ms_pInstance.m_vVideos[i].GetVideoPath()) == 0)
                 {
+                    if (ms_pInstance.m_ownerMap != null) ms_pInstance.m_ownerMap.Remove(ms_pInstance.m_vVideos[i]);
                     ms_pInstance.FreeMediaPlayer(ms_pInstance.m_vVideos[i]);
                     ms_pInstance.m_vVideos.RemoveAt(i);
                     break;
@@ -134,6 +175,17 @@ namespace GameApp.Media
         public static void StopVideo(IMediaPlayer mediaPlayer)
         {
             if (ms_pInstance == null || mediaPlayer == null) return;
+            if (ms_pInstance.m_ownerMap != null) ms_pInstance.m_ownerMap.Remove(mediaPlayer);
+            ms_pInstance.FreeMediaPlayer(mediaPlayer);
+            ms_pInstance.m_vVideos.Remove(mediaPlayer);
+        }
+        //------------------------------------------------------
+        //! 带引用计数的停止：从引用集合中移除使用者，仅当集合为空时才真正释放播放器，
+        //! 避免共享同一播放器的其它UIVideo被误停。仍有其它使用者时直接返回，不影响播放器。
+        public static void StopVideo(IMediaPlayer mediaPlayer, int owner)
+        {
+            if (ms_pInstance == null || mediaPlayer == null) return;
+            if (!ms_pInstance.RemoveOwner(mediaPlayer, owner)) return;
             ms_pInstance.FreeMediaPlayer(mediaPlayer);
             ms_pInstance.m_vVideos.Remove(mediaPlayer);
         }
@@ -146,6 +198,7 @@ namespace GameApp.Media
                 ms_pInstance.FreeMediaPlayer(ms_pInstance.m_vVideos[i]);
             }
             ms_pInstance.m_vVideos.Clear();
+            if (ms_pInstance.m_ownerMap != null) ms_pInstance.m_ownerMap.Clear();
         }
         //------------------------------------------------------
         public void Destroy()
@@ -168,6 +221,7 @@ namespace GameApp.Media
                 type == MediaPlayerEvent.EventType.Error || 
                 type == MediaPlayerEvent.EventType.FinishedPlaying)
             {
+                if (m_ownerMap != null) m_ownerMap.Remove(player);
                 FreeMediaPlayer(player);
                 if (m_vVideos != null) m_vVideos.Remove(player);
             }
@@ -232,80 +286,87 @@ namespace GameApp.Media
         public const string avproDirName = "avpro";
         public static string PrepareForPlayWithName(string assetName)
         {
-            return assetName;
-//            //目前播视频都统一用不压缩的ab包，从persistentpath下改后缀转存一遍,返回persistentpath路径去播
-//            var assetHelper = IoCRepository.Instance.Get<IAssetLocalHelper>();
-//            var assetFileModule = IoCRepository.Instance.Get<AssetsFileModule>();
-//            var playUrl = assetName;
-//            if (assetHelper.CheckAssetRes(assetName, out AssetDataInfo data))
-//            {
-//#if UNITY_EDITOR
-//                string md5 = GetFileMD5(data.assetName);
-//                string cacheFile = GetAVProAssetSavePathWithMD5(assetName, md5);
-//                if (File.Exists(cacheFile))
-//                {
-//                    return cacheFile;
-//                }
+			return assetName;
+/*
+            //目前播视频都统一用不压缩的ab包，从persistentpath下改后缀转存一遍,返回persistentpath路径去播
+            var assetHelper = IoCRepository.Instance.Get<IAssetLocalHelper>();
+            var assetFileModule = IoCRepository.Instance.Get<AssetsFileModule>();
+            var playUrl = assetName;
+            if (assetHelper.CheckAssetRes(assetName, out AssetDataInfo data))
+            {
+#if UNITY_EDITOR
+                //! 非AssetBundle运行模式下，data.assetName 是磁盘上的真实资源路径，直接改后缀转存；
+                //! AssetBundle运行模式下 data.assetName 为空（见 AssetDataInfo.ToStringRun），需走下面的AB加载逻辑。
+                if (!assetHelper.IsAssetBundleModule())
+                {
+                    string md5 = GetFileMD5(data.assetName);
+                    string cacheFile = GetAVProAssetSavePathWithMD5(assetName, md5);
+                    if (File.Exists(cacheFile))
+                    {
+                        return cacheFile;
+                    }
 
-            //                string dir = System.IO.Path.GetDirectoryName(cacheFile);
-            //                if (!Directory.Exists(dir))
-            //                {
-            //                    Directory.CreateDirectory(dir);
-            //                }
+                    string dir = System.IO.Path.GetDirectoryName(cacheFile);
+                    if (!Directory.Exists(dir))
+                    {
+                        Directory.CreateDirectory(dir);
+                    }
 
-            //                string[] files = Directory.GetFiles(dir, $"{assetName}*.mp4");
-            //                foreach (var file in files)
-            //                {
-            //                    try
-            //                    {
-            //                        File.Delete(file);
-            //                    }
-            //                    catch
-            //                    {
-            //                         /* 忽略删除异常 */
-            //                    }
-            //                }
+                    string[] files = Directory.GetFiles(dir, $"{assetName}*.mp4");
+                    foreach (var file in files)
+                    {
+                        try
+                        {
+                            File.Delete(file);
+                        }
+                        catch
+                        {
+                             /* 忽略删除异常 */
+                        }
+                    }
 
-            //                try
-            //                {
-            //                    File.Copy(data.assetName, cacheFile, true);
-            //                }
-            //                catch
-            //                {
+                    try
+                    {
+                        File.Copy(data.assetName, cacheFile, true);
+                    }
+                    catch
+                    {
 
-            //                }
-            //                return cacheFile;
-            //#endif
-            //                string abName = data.assetbundle;
-            //                string hash = assetFileModule.GetAssetbundleHash(abName);
-            //                Debug.LogFormat("[TestUIVideo] PlayWithVideoName:{0}, bunble:{1}, hash:{2}", assetName, abName, hash);
-            //                string avproDir = GetAVProPath();
-            //                if (!Directory.Exists(avproDir))
-            //                {
-            //                    Directory.CreateDirectory(avproDir);
-            //                }
-            //                var loader = ResourceLoader.Create();
-            //                string avproAssetPath = GetAVProAssetSavePath(assetName, hash);
-            //                if (File.Exists(avproAssetPath))
-            //                {
-            //                    playUrl = GetAVProAssetRelastePath(assetName, hash);
-            //                }
-            //                else
-            //                {
-            //                    loader.LoadAsset(assetName, (UnityEngine.Object asset) =>
-            //                    {
-            //                        TextAsset byteVideo = asset as TextAsset;
-            //                        File.WriteAllBytes(avproAssetPath, byteVideo.bytes);
-            //                        playUrl = GetAVProAssetRelastePath(assetName, hash);
-            //                        Debug.LogFormat("[TestUIVideo] Name:{0}, SaveAt:{1}, Url:{2}", assetName, avproAssetPath, playUrl);
-            //                    }, ResourceLoadMethod.Sync);
-            //                }
-            //                //确认avpro目录下无过期文件
-            //                DeleteExpiredAVProFile(assetName, hash);
-            //            }
-            //            Debug.LogFormat("[TestUIVideo] PrepareForPlayWithName, Url:{0}", playUrl);
-            //            return playUrl;
-            //            return null;
+                    }
+                    return cacheFile;
+                }
+#endif
+                string abName = data.assetbundle;
+                string hash = assetFileModule.GetAssetbundleHash(abName);
+                Debug.LogFormat("[TestUIVideo] PlayWithVideoName:{0}, bunble:{1}, hash:{2}", assetName, abName, hash);
+                string avproDir = GetAVProPath();
+                if (!Directory.Exists(avproDir))
+                {
+                    Directory.CreateDirectory(avproDir);
+                }
+                var loader = ResourceLoader.Create();
+                string avproAssetPath = GetAVProAssetSavePath(assetName, hash);
+                if (File.Exists(avproAssetPath))
+                {
+                    playUrl = GetAVProAssetRelastePath(assetName, hash);
+                }
+                else
+                {
+                    loader.LoadAsset(assetName, (UnityEngine.Object asset) =>
+                    {
+                        TextAsset byteVideo = asset as TextAsset;
+                        File.WriteAllBytes(avproAssetPath, byteVideo.bytes);
+                        playUrl = GetAVProAssetRelastePath(assetName, hash);
+                        Debug.LogFormat("[TestUIVideo] Name:{0}, SaveAt:{1}, Url:{2}", assetName, avproAssetPath, playUrl);
+                    }, ResourceLoadMethod.Sync);
+                }
+                //确认avpro目录下无过期文件
+                DeleteExpiredAVProFile(assetName, hash);
+            }
+            Debug.LogFormat("[TestUIVideo] PrepareForPlayWithName, Url:{0}", playUrl);
+            return playUrl;
+            return null;
+*/
         }
 
         public static string GetAVProPath()

@@ -200,13 +200,30 @@ namespace GameApp.UIComponent
         //-----------------------------------------------------------
         public void Process(Texture source, UnityEngine.UI.RawImage rawImage)
         {
+            Process(source, rawImage, true);
+        }
+        //-----------------------------------------------------------
+        /// <summary>
+        /// 处理并输出到 rawImage。
+        /// </summary>
+        /// <param name="useDisplayResolution">
+        /// false 时强制按视频分辨率合成。
+        /// 给 autoNativeSize 用：该模式下 RawImage.SetNativeSize() 会把当前 texture（即本组件的输出 RT）
+        /// 的像素尺寸直接写进 rectTransform.sizeDelta（canvas 单位），如果输出 RT 同时又按 rect 的
+        /// 像素尺寸推导，就会形成 “像素 → canvas 单位 → 像素” 的反馈环：
+        /// scaleFactor&lt;1 时每轮都变小（一直缩到 minOutputScale 的下限，表现为视频缩成一半），
+        /// scaleFactor&gt;1 时则一路放大到屏幕上限。所以这种布局必须钉死视频分辨率。
+        /// </param>
+        public void Process(Texture source, UnityEngine.UI.RawImage rawImage, bool useDisplayResolution)
+        {
             if (source == null) return;
 
             int width = source.width;
             int height = source.height;
-            ResolveOutputSize(source, rawImage, ref width, ref height);
+            if (useDisplayResolution)
+                ResolveOutputSize(source, rawImage, ref width, ref height);
 
-            RenderTexture dest = GetOutputTexture(width, height);
+            RenderTexture dest = GetOutputTexture(width, height, useDisplayResolution);
             if (dest == null) return;
 
             Process(source, dest);
@@ -291,7 +308,7 @@ namespace GameApp.UIComponent
             m_initialized = false;
         }
         //-----------------------------------------------------------
-        private RenderTexture GetOutputTexture(int width, int height)
+        private RenderTexture GetOutputTexture(int width, int height, bool allowSizeDeadBand = true)
         {
             // 优先使用手动指定的输出纹理
             if (m_outputTexture != null)
@@ -301,14 +318,15 @@ namespace GameApp.UIComponent
             width = Mathf.Clamp(width, 16, maxSize);
             height = Mathf.Clamp(height, 16, maxSize);
 
-            // 尺寸量化 + 迟滞：面板尺寸动画、Canvas 重建时不要每帧重建 RT
+            // 迟滞：面板尺寸动画、Canvas 重建时不要每帧重建 RT。
+            // 但 autoNativeSize 那类“RT 尺寸会被写回 rect”的布局必须精确匹配，否则 rect 会一直偏一点。
             bool needCreate = m_autoOutputRT == null;
             if (!needCreate)
             {
-                int qw = QuantizeTextureSize(width);
-                int qh = QuantizeTextureSize(height);
-                needCreate = Mathf.Abs(m_autoOutputRT.width - qw) > Mathf.Max(32, qw / 4) ||
-                             Mathf.Abs(m_autoOutputRT.height - qh) > Mathf.Max(32, qh / 4);
+                int tolW = allowSizeDeadBand ? Mathf.Max(32, width / 4) : 0;
+                int tolH = allowSizeDeadBand ? Mathf.Max(32, height / 4) : 0;
+                needCreate = Mathf.Abs(m_autoOutputRT.width - width) > tolW ||
+                             Mathf.Abs(m_autoOutputRT.height - height) > tolH;
             }
 
             if (needCreate)
@@ -323,7 +341,7 @@ namespace GameApp.UIComponent
                     m_autoOutputRT = null;
                 }
 
-                m_autoOutputRT = new RenderTexture(QuantizeTextureSize(width), QuantizeTextureSize(height), 0, RenderTextureFormat.ARGB32);
+                m_autoOutputRT = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32);
                 m_autoOutputRT.name = "KeylightOutput";
                 m_autoOutputRT.filterMode = FilterMode.Bilinear;
                 m_autoOutputRT.Create();
@@ -334,14 +352,6 @@ namespace GameApp.UIComponent
             }
 
             return m_autoOutputRT;
-        }
-        //-----------------------------------------------------------
-        /// <summary>
-        /// RT 尺寸按 16 像素对齐，避免 UI 尺寸微小变化导致 RT 反复重建
-        /// </summary>
-        private static int QuantizeTextureSize(int size)
-        {
-            return Mathf.Max(16, (size + 15) / 16 * 16);
         }
         //-----------------------------------------------------------
         public RenderTexture GetCurrentOutput()

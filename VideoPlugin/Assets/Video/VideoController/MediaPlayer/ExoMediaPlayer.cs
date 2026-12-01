@@ -1079,9 +1079,9 @@ namespace GameApp.Media
                         // ExoPlayer 状态机，Java 侧抛出的异常经 JNI 回传为托管异常，
                         // 被 IL2CPP 包裹成 Il2CppExceptionWrapper 穿透 native 边界 → abort。
                         // 因此这里只置脏标记，真实控制（循环/播放/seek）统一在主线程 Update 处理。
+                        if(m_AutoStart) Play();
                         m_DirtyLoop = true;
                         m_DirtySeek = m_fSeekTime;
-						if (m_AutoStart) Play();
                     }
                     break;
                 case Native.ExoPlayerEvent.Render:

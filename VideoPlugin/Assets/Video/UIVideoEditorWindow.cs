@@ -306,6 +306,8 @@ namespace GameApp.UIComponent
                         Color vtxColor = (m_ErasureType == EErasureType.eNormal) ? m_TargetVideo.erasureColor : Color.white;
                         vtxColor.a = 1f;
 
+                        m_TargetVideo.UpdateMaterialParams();
+
                         // 渲染到临时 RT，使用 sRGB 格式确保色彩正确
                         int rtW = m_TargetVideo.texture.width;
                         int rtH = m_TargetVideo.texture.height;
@@ -326,7 +328,7 @@ namespace GameApp.UIComponent
                         GL.PushMatrix();
                         GL.LoadOrtho();
                         GL.Begin(GL.QUADS);
-                        GL.Color(vtxColor);
+                        GL.Color(vtxColor.linear);
                         GL.TexCoord2(uvLeft, rtUvTop); GL.Vertex3(0, 0, 0);
                         GL.TexCoord2(uvRight, rtUvTop); GL.Vertex3(1, 0, 0);
                         GL.TexCoord2(uvRight, rtUvBottom); GL.Vertex3(1, 1, 0);
@@ -425,7 +427,7 @@ namespace GameApp.UIComponent
         //------------------------------------------------------
         void OnEditorUpdate()
         {
-            if (!Application.isPlaying || (m_TargetVideo != null && m_TargetVideo.IsPlaying()))
+            if (m_TargetVideo != null && m_TargetVideo.IsPlaying())
             {
                 Repaint();
             }
@@ -575,11 +577,25 @@ namespace GameApp.UIComponent
 
                 var bPersistentPath = m_SerializedTarget.FindProperty("bPersistentPath");
                 if (bPersistentPath != null) EditorGUILayout.PropertyField(bPersistentPath, new GUIContent("缓存模式"));
+                
+                var defaultShowPop = m_SerializedTarget.FindProperty("defaultShow");
+                if(defaultShowPop!=null)
+                {
+                    EditorGUILayout.PropertyField(defaultShowPop, new GUIContent("缺省图"));
+                }
+            
+                var needFrameCntShowPop = m_SerializedTarget.FindProperty("needFrameCntShow");
+                if(needFrameCntShowPop!=null)
+                {
+                    EditorGUILayout.PropertyField(needFrameCntShowPop, new GUIContent("第N帧后显示"));
+                }
 
                 var mMaterial = m_SerializedTarget.FindProperty("m_Material");
                 if (mMaterial != null) EditorGUILayout.PropertyField(mMaterial, new GUIContent("使用材质"));
 
 
+                if(m_TargetVideo!=null)
+                    EditorGUILayout.TextField("当前播放:",m_TargetVideo.GetCurPlayUrl()??"无视频在播放");
                 // 视频路径
                 EditorGUILayout.BeginHorizontal();
                 var urlPath = m_SerializedTarget.FindProperty("url");
@@ -760,6 +776,10 @@ namespace GameApp.UIComponent
                             if (colorFeathering != null) EditorGUILayout.PropertyField(colorFeathering, new GUIContent("图像羽化"));
                             var maskFeathering = m_SerializedTarget.FindProperty("maskFeathering");
                          //   if (maskFeathering != null) EditorGUILayout.PropertyField(maskFeathering, new GUIContent("抠色羽化"));
+
+                            var useExcessKey = m_SerializedTarget.FindProperty("useExcessKey");
+                            if (useExcessKey != null) EditorGUILayout.PropertyField(useExcessKey, new GUIContent("超额抠色"));
+
                             var despill = m_SerializedTarget.FindProperty("despill");
                         //    if (despill != null) EditorGUILayout.PropertyField(despill, new GUIContent("滤镜强度"));
                             var despillLuminanceAdd = m_SerializedTarget.FindProperty("despillLuminanceAdd");
@@ -773,6 +793,7 @@ namespace GameApp.UIComponent
                                 if (maskFeathering != null) m_TargetVideo.SetMaskFeathering(maskFeathering.floatValue);
                                 if (despillLuminanceAdd != null && despill != null)
                                     m_TargetVideo.SetDespill(despill.floatValue, despillLuminanceAdd.floatValue);
+                                if (useExcessKey != null) m_TargetVideo.SetUseExcessKey(useExcessKey.boolValue);
                             }
                         }
                         else
@@ -992,6 +1013,7 @@ namespace GameApp.UIComponent
             config += "\t" + FTS(so.FindProperty("colorCutoff"));
             config += "\t" + FTS(so.FindProperty("colorFeathering"));
             config += "\t" + FTS(so.FindProperty("maskFeathering"));
+            config += "\t" + FTSBool(so.FindProperty("useExcessKey"));
 
             if (m_pKeylightEditor != null && m_pKeylightEditor.Effect != null)
             {
@@ -1132,48 +1154,54 @@ namespace GameApp.UIComponent
                     var prop = m_SerializedTarget.FindProperty("maskFeathering");
                     if (prop != null) prop.floatValue = PercentStringToFloat(parts[4]);
                 }
+                // [5] useExcessKey
+                if (parts.Length > 5)
+                {
+                    var prop = m_SerializedTarget.FindProperty("useExcessKey");
+                    if (prop != null) prop.boolValue = PercentStringToFloat(parts[5])>0;
+                }
 
-                // [5-17] Keylight参数 (13个)
+                // [7-19] Keylight参数 (13个)
                 if (m_ErasureType == EErasureType.eKeylight && m_pKeylightEditor != null && m_pKeylightEditor.Effect != null)
                 {
                     var e = m_pKeylightEditor.Effect;
-                    if (parts.Length > 5)  e.screenGain = PercentStringToFloat(parts[5]);
-                    if (parts.Length > 6)  e.screenBalance = PercentStringToFloat(parts[6]);
-                    if (parts.Length > 7)  e.screenPreBlur = PercentStringToFloat(parts[7]);
-                    if (parts.Length > 8)  e.clipBlack = PercentStringToFloat(parts[8]);
-                    if (parts.Length > 9)  e.clipWhite = PercentStringToFloat(parts[9]);
-                    if (parts.Length > 10) e.screenShrinkGrow = PercentStringToFloat(parts[10]);
-                    if (parts.Length > 11) e.screenSoftness = PercentStringToFloat(parts[11]);
-                    if (parts.Length > 12) e.spillSuppression = PercentStringToFloat(parts[12]);
-                    if (parts.Length > 13) e.spillTolerance = PercentStringToFloat(parts[13]);
-                    if (parts.Length > 14) e.spillDesaturate = PercentStringToFloat(parts[14]);
-                    if (parts.Length > 15) e.spillRange = PercentStringToFloat(parts[15]);
-                    if (parts.Length > 16) e.spillColorCorrection = PercentStringToFloat(parts[16]);
-                    if (parts.Length > 17) e.lumaCorrection = PercentStringToFloat(parts[17]);
+                    if (parts.Length > 6)  e.screenGain = PercentStringToFloat(parts[6]);
+                    if (parts.Length > 7)  e.screenBalance = PercentStringToFloat(parts[7]);
+                    if (parts.Length > 8)  e.screenPreBlur = PercentStringToFloat(parts[8]);
+                    if (parts.Length > 9)  e.clipBlack = PercentStringToFloat(parts[9]);
+                    if (parts.Length > 10)  e.clipWhite = PercentStringToFloat(parts[10]);
+                    if (parts.Length > 11) e.screenShrinkGrow = PercentStringToFloat(parts[11]);
+                    if (parts.Length > 12) e.screenSoftness = PercentStringToFloat(parts[12]);
+                    if (parts.Length > 13) e.spillSuppression = PercentStringToFloat(parts[13]);
+                    if (parts.Length > 14) e.spillTolerance = PercentStringToFloat(parts[14]);
+                    if (parts.Length > 15) e.spillDesaturate = PercentStringToFloat(parts[15]);
+                    if (parts.Length > 16) e.spillRange = PercentStringToFloat(parts[16]);
+                    if (parts.Length > 17) e.spillColorCorrection = PercentStringToFloat(parts[17]);
+                    if (parts.Length > 18) e.lumaCorrection = PercentStringToFloat(parts[18]);
                 }
 
-                // [18-21] edgeCliper
+                // [19-22] edgeCliper
                 var edgeCliper = m_SerializedTarget.FindProperty("edgeCliper");
-                if (edgeCliper != null && parts.Length > 21)
+                if (edgeCliper != null && parts.Length > 22)
                 {
                     Vector4 ec = new Vector4(
-                        PercentStringToFloat(parts[18]),
                         PercentStringToFloat(parts[19]),
                         PercentStringToFloat(parts[20]),
-                        PercentStringToFloat(parts[21])
+                        PercentStringToFloat(parts[21]),
+                        PercentStringToFloat(parts[22])
                     );
                     edgeCliper.vector4Value = ec;
                     if (m_TargetVideo.material)
                         m_TargetVideo.material.SetVector("_EdgeCliper", ec);
                 }
 
-                // [22] edgeClipFade
-                if (parts.Length > 22)
+                // [23] edgeClipFade
+                if (parts.Length > 23)
                 {
                     var edgeClipFade = m_SerializedTarget.FindProperty("edgeClipFade");
                     if (edgeClipFade != null)
                     {
-                        edgeClipFade.floatValue = PercentStringToFloat(parts[22]);
+                        edgeClipFade.floatValue = PercentStringToFloat(parts[23]);
                         if (m_TargetVideo.material)
                             m_TargetVideo.material.SetFloat("_EdgeFeatherFade", edgeClipFade.floatValue);
                     }
@@ -1196,11 +1224,14 @@ namespace GameApp.UIComponent
                     var maskFeathering = m_SerializedTarget.FindProperty("maskFeathering");
                     var despill = m_SerializedTarget.FindProperty("despill");
                     var despillLuminanceAdd = m_SerializedTarget.FindProperty("despillLuminanceAdd");
+                    var useExcessKey = m_SerializedTarget.FindProperty("useExcessKey");
                     if (colorCutoff != null) m_TargetVideo.SetColorCutoff(colorCutoff.floatValue);
                     if (colorFeathering != null) m_TargetVideo.SetColorFeathering(colorFeathering.floatValue);
                     if (maskFeathering != null) m_TargetVideo.SetMaskFeathering(maskFeathering.floatValue);
                     if (despill != null && despillLuminanceAdd != null)
                         m_TargetVideo.SetDespill(despill.floatValue, despillLuminanceAdd.floatValue);
+
+                    if (useExcessKey != null) m_TargetVideo.SetUseExcessKey(useExcessKey.boolValue);
                 }
                 else if (m_ErasureType == EErasureType.eKeylight)
                 {
@@ -1297,7 +1328,11 @@ namespace GameApp.UIComponent
         {
             return prop != null ? FloatToPercentString(prop.floatValue) : "0";
         }
-
+        //------------------------------------------------------
+        private string FTSBool(SerializedProperty prop)
+        {
+            return (prop != null && prop.boolValue) ? "1"  : "0";
+        }
         //------------------------------------------------------
         private string FloatToPercentString(float value)
         {

@@ -224,6 +224,12 @@ namespace GameApp.UIComponent
             }
         }
         //------------------------------------------------------
+        public void SetErasureColor(float r, float g, float b, float a)
+        {
+            erasureColor = new Color(r, g, b, a);
+        }
+
+        //------------------------------------------------------
         public void SetKeepEndErrorTime(float time)
         {
             m_fKeepEndErrorTime = time * 1000;
@@ -420,8 +426,13 @@ namespace GameApp.UIComponent
                 if (pCallback != null) pCallback(MediaPlayerEvent.EventType.Error);
                 return false;
             }
-            if (video.CompareTo(this.m_strUrl) == 0)
+            if (video.CompareTo(this.m_strUrl) == 0 && (m_VideoPlayer != null || m_fDelayPlay >= 0.0f))
             {
+#if UNITY_IOS && !UNITY_EDITOR
+                var avproPlayer = m_VideoPlayer as AVProVideoPlayer;
+                if (avproPlayer != null && avproPlayer.IsUsingUnityFallback)
+                    Debug.LogFormat("[UIVideo] Reusing Unity fallback player: {0}", video);
+#endif
                 RefreshDirtyMaterial();
                 return true;
             }
@@ -435,7 +446,7 @@ namespace GameApp.UIComponent
 
             if (fDelayPlay <= 0.0f)
             {
-                DelayPlay();
+                return DelayPlay();
             }
             return true;
         }
@@ -534,6 +545,12 @@ namespace GameApp.UIComponent
             if(screenGain>=0) m_KeyLight.screenGain = screenGain;
             if (screenBalance >= 0) m_KeyLight.screenBalance = screenBalance;
             if (screenPreBlur >= 0) m_KeyLight.screenPreBlur = screenPreBlur;
+        }
+		//------------------------------------------------------
+        public void SetKeylightScreen(float r, float g, float b, float a, 
+        float screenGain = -1.0f, float screenBalance = -1.0f, float screenPreBlur = -1.0f)
+        {
+            SetKeylightScreen(new Color(r, g, b, a), screenGain, screenBalance, screenPreBlur);
         }
         //------------------------------------------------------
         public void SetKeylightMatte(float clipBlack = -1.0f, float clipWhite = -1.0f, float screenShrinkGrow = 0f, float screenSoftness = 0f, float screenDespotBlack = -1.0f, float screenDespotWhite = -1.0f)
@@ -653,7 +670,7 @@ namespace GameApp.UIComponent
                     if (m_LastVideoPlayer.GetVideoPath().CompareTo(this.m_strUrl) == 0 &&
                         m_LastVideoPlayer.GetVideoPath().CompareTo(m_VideoPlayer.GetVideoPath()) != 0)
                     {
-                        string shaderMarc = VideoController.GetMaterialDefines();
+                        string shaderMarc = VideoController.GetMaterialDefines(m_LastVideoPlayer);
                         if (material && !string.IsNullOrEmpty(shaderMarc))
                             material.EnableKeyword(shaderMarc);
 
@@ -676,7 +693,7 @@ namespace GameApp.UIComponent
                 }
                 if (m_VideoPlayer.GetVideoPath().CompareTo(this.m_strUrl) == 0)
                 {
-                    string shaderMarc = VideoController.GetMaterialDefines();
+                    string shaderMarc = VideoController.GetMaterialDefines(m_VideoPlayer);
                     if (material && !string.IsNullOrEmpty(shaderMarc))
                         material.EnableKeyword(shaderMarc);
                     this.SetVerticesDirty();
@@ -700,7 +717,7 @@ namespace GameApp.UIComponent
                 {
                     if (m_LastVideoPlayer.GetVideoPath().CompareTo(this.m_strUrl) == 0)
                     {
-                        string shaderMarc = VideoController.GetMaterialDefines();
+                        string shaderMarc = VideoController.GetMaterialDefines(m_LastVideoPlayer);
                         if (material && !string.IsNullOrEmpty(shaderMarc))
                             material.EnableKeyword(shaderMarc);
 
@@ -755,40 +772,39 @@ namespace GameApp.UIComponent
                 defaultShow.color = color;
             }
             this.SetAllDirty();
-            string shaderDefines = VideoController.GetMaterialDefines();
-            if (material && !string.IsNullOrEmpty(shaderDefines))
-                material.EnableKeyword(shaderDefines);
             m_VideoPlayer = VideoController.PlayVideo(this.m_strUrl, this.m_bPersistentPath, true, GetInstanceID());
             if (m_VideoPlayer != null)
             {
-                if(m_fVideoDuration>0) m_VideoPlayer.SetDuration(m_fVideoDuration);
+                string shaderDefines = VideoController.GetMaterialDefines(m_VideoPlayer);
+                if (material && !string.IsNullOrEmpty(shaderDefines))
+                    material.EnableKeyword(shaderDefines);
+
+                if (m_fVideoDuration>0) m_VideoPlayer.SetDuration(m_fVideoDuration);
                 m_VideoPlayer.SetLooping(this.m_bVideoLoop);
                 m_VideoPlayer.AddListener(OnMediaListener);
                 return true;
             }
             else
             {
-                if (m_pCallback != null) m_pCallback(MediaPlayerEvent.EventType.Error);
+                var callback = m_pCallback;
                 m_pCallback = null;
                 m_pEventCallback = null;
+                callback?.Invoke(MediaPlayerEvent.EventType.Error);
             }
             return false;
         }
         //------------------------------------------------------
         void OnMediaListener(IMediaPlayer player, MediaPlayerEvent.EventType type, ErrorCode code)
         {
-            if (m_VideoPlayer != player)
-            {
-                return;
-            }
-            if (m_pCallback != null)
-            {
-                m_pCallback(type);
-            }
+            if (m_VideoPlayer != player) return;
+
             if (type == MediaPlayerEvent.EventType.Closing ||
                 type == MediaPlayerEvent.EventType.FinishedPlaying ||
                 type == MediaPlayerEvent.EventType.Error)
             {
+                var callback = m_pCallback;
+                m_pCallback = null;
+                m_pEventCallback = null;
                 m_VideoPlayer = null;
                 m_fKeepLogicPlayTime = 0;
                 var col = this.color;
@@ -800,11 +816,20 @@ namespace GameApp.UIComponent
                     col.a = 1;
                     this.defaultShow.color = col;
                 }
+                if (type == MediaPlayerEvent.EventType.Error && m_LastVideoPlayer != null)
+                {
+                    VideoController.StopVideo(m_LastVideoPlayer, GetInstanceID());
+                    m_LastVideoPlayer = null;
+                    m_LastEraserParam.Clear();
+                }
+                callback?.Invoke(type);
+                return;
             }
-            else if (type == MediaPlayerEvent.EventType.Started)
+            if (type == MediaPlayerEvent.EventType.Started)
             {
                 m_fKeepLogicPlayTime = 0;
             }
+            m_pCallback?.Invoke(type);
         }
         //------------------------------------------------------
         void Update()
@@ -843,6 +868,14 @@ namespace GameApp.UIComponent
         //------------------------------------------------------
         public void SyncTexture(IMediaPlayer player, float alphaFactor = 1, bool bLast  =false)
         {
+#if UNITY_IOS && !UNITY_EDITOR
+            if (material)
+            {
+                CheckCloneNewMaterial();
+                if (VideoController.GetMaterialDefines(player) == null) material.DisableKeyword("USE_AVPRO");
+                else material.EnableKeyword("USE_AVPRO");
+            }
+#endif
             if (bLast)
             {
                 if (m_LastEraserParam.eraserType == 2)

@@ -36,6 +36,7 @@ namespace GameApp.Media
         private RenderTexture m_Texture;
 
         private float m_DurationMs = 0.0f;
+        private float m_DurationOverrideMs = 0.0f;
         private int m_Width = 0;
         private int m_Height = 0;
         private bool m_bReadyStarted = false;
@@ -53,6 +54,7 @@ namespace GameApp.Media
         private bool m_EventFired_FirstFrameReady = false;
         private bool m_EventFired_FinishedPlaying = false;
         private bool m_EventFired_MetaDataReady = false;
+        private int m_nFrameReadyCount = 0;
 
         protected string _playerDescription = string.Empty;
         protected ErrorCode _lastError = ErrorCode.None;
@@ -66,17 +68,18 @@ namespace GameApp.Media
         //-------------------------------------------------
         void OnPlayerError(VideoPlayer source, string message)
         {
+            if (source != m_VideoPlayer) return;
             _lastError = ErrorCode.LoadFailed;
             UpdateErrors();
             Debug.LogError(message);
-            m_EventFired_FinishedPlaying = FireEventIfPossible(MediaPlayerEvent.EventType.FinishedPlaying, m_EventFired_FinishedPlaying);
             CloseVideo();
         }
         //-------------------------------------------------
         void OnPlayerPrepareCompleted(VideoPlayer source)
         {
+            if (source != m_VideoPlayer) return;
             m_bPrepared = true;
-            m_DurationMs = (float)source.length*1000;
+            m_DurationMs = m_DurationOverrideMs > 0 ? m_DurationOverrideMs : (float)source.length * 1000;
             m_Width = (int)source.width;
             m_Height = (int)source.height;
 
@@ -92,10 +95,11 @@ namespace GameApp.Media
         //-------------------------------------------------
         void OnPlayerStarted(VideoPlayer source)
         {
+            if (source != m_VideoPlayer) return;
             m_bReadyStarted = true;
 
-            m_DurationMs = (float)source.length*1000;
-            if (m_Width <0 || m_Height<0)
+            m_DurationMs = m_DurationOverrideMs > 0 ? m_DurationOverrideMs : (float)source.length * 1000;
+            if (m_Width <= 0 || m_Height <= 0)
             {
                 m_Width = (int)source.width;
                 m_Height = (int)source.height;
@@ -108,16 +112,40 @@ namespace GameApp.Media
                 }
             }
             m_EventFired_Started = FireEventIfPossible(MediaPlayerEvent.EventType.Started, m_EventFired_Started);
-            m_EventFired_FirstFrameReady = FireEventIfPossible(MediaPlayerEvent.EventType.FirstFrameReady, m_EventFired_FirstFrameReady);
+        }
+        //-------------------------------------------------
+        void OnPlayerFrameReady(VideoPlayer source, long frame)
+        {
+            if (source != m_VideoPlayer) return;
+            if (m_Texture == null)
+            {
+                m_Width = (int)source.width;
+                m_Height = (int)source.height;
+                if (m_Width > 0 && m_Height > 0)
+                {
+                    m_Texture = RenderTexture.GetTemporary(m_Width, m_Height, 0, RenderTextureFormat.ARGB32);
+                    source.targetTexture = m_Texture;
+                }
+                return;
+            }
+            m_nFrameReadyCount++;
+            if (!m_EventFired_FirstFrameReady)
+            {
+                m_EventFired_FirstFrameReady = true;
+                if (m_events != null) m_events.Invoke(this, MediaPlayerEvent.EventType.FirstFrameReady, ErrorCode.None);
+            }
+            if (m_nFrameReadyCount >= 12) source.sendFrameReadyEvents = false;
         }
         //-------------------------------------------------
         void OnPlayerEnded(VideoPlayer source)
         {
+            if (source != m_VideoPlayer) return;
             if(!source.isLooping)
             {
                 m_bPrepared = false;
                 m_bReadyStarted = false;
-                m_EventFired_FinishedPlaying = FireEventIfPossible(MediaPlayerEvent.EventType.FinishedPlaying, m_EventFired_FinishedPlaying);
+                m_VideoOpened = false;
+                if (m_events != null) m_events.Invoke(this, MediaPlayerEvent.EventType.FinishedPlaying, ErrorCode.None);
                 CloseVideo();
             }
             else
@@ -175,11 +203,15 @@ namespace GameApp.Media
                 m_VideoPlayer = GetComponent<VideoPlayer>();
                 if (m_VideoPlayer == null)
                     m_VideoPlayer = gameObject.AddComponent<VideoPlayer>();
+                m_VideoPlayer.playOnAwake = false;
                 m_VideoPlayer.source = VideoSource.Url;
+                m_VideoPlayer.renderMode = VideoRenderMode.RenderTexture;
                 m_VideoPlayer.errorReceived += OnPlayerError;
                 m_VideoPlayer.prepareCompleted += OnPlayerPrepareCompleted;
                 m_VideoPlayer.loopPointReached += OnPlayerEnded;
                 m_VideoPlayer.started += OnPlayerStarted;
+                m_VideoPlayer.frameReady += OnPlayerFrameReady;
+                m_VideoPlayer.sendFrameReadyEvents = true;
             }
             if (m_VideoPlayer == null) return false;
 
@@ -193,6 +225,7 @@ namespace GameApp.Media
             m_EventFired_ReadyToPlay = false;
             m_EventFired_Started = false;
             m_EventFired_FirstFrameReady = false;
+            m_nFrameReadyCount = 0;
 
             m_VideoPlayer.audioOutputMode = VideoAudioOutputMode.Direct;
             m_VideoPlayer.source = VideoSource.VideoClip;
@@ -211,12 +244,15 @@ namespace GameApp.Media
                 m_VideoPlayer = GetComponent<VideoPlayer>();
                 if (m_VideoPlayer == null)
                     m_VideoPlayer = gameObject.AddComponent<VideoPlayer>();
+                m_VideoPlayer.playOnAwake = false;
                 m_VideoPlayer.source = VideoSource.Url;
+                m_VideoPlayer.renderMode = VideoRenderMode.RenderTexture;
                 m_VideoPlayer.errorReceived += OnPlayerError;
                 m_VideoPlayer.prepareCompleted += OnPlayerPrepareCompleted;
                 m_VideoPlayer.loopPointReached += OnPlayerEnded;
                 m_VideoPlayer.started += OnPlayerStarted;
-                m_VideoPlayer.playOnAwake = false;
+                m_VideoPlayer.frameReady += OnPlayerFrameReady;
+                m_VideoPlayer.sendFrameReadyEvents = true;
             }
             if (m_VideoPlayer == null) return false;
 
@@ -230,6 +266,7 @@ namespace GameApp.Media
             m_EventFired_ReadyToPlay = false;
             m_EventFired_Started = false;
             m_EventFired_FirstFrameReady = false;
+            m_nFrameReadyCount = 0;
 
 
             if (bPersistentRoot)
@@ -269,17 +306,25 @@ namespace GameApp.Media
 
             _lastError = ErrorCode.None;
 
-            if (m_Texture)
-                RenderTexture.ReleaseTemporary(m_Texture);
-            m_Texture = null;
             if (m_VideoPlayer)
             {
+                m_VideoPlayer.errorReceived -= OnPlayerError;
+                m_VideoPlayer.prepareCompleted -= OnPlayerPrepareCompleted;
+                m_VideoPlayer.loopPointReached -= OnPlayerEnded;
+                m_VideoPlayer.started -= OnPlayerStarted;
+                m_VideoPlayer.frameReady -= OnPlayerFrameReady;
+                m_VideoPlayer.sendFrameReadyEvents = false;
                 m_VideoPlayer.Stop();
                 m_VideoPlayer.targetTexture = null;
                 GameObject.Destroy(m_VideoPlayer);
                 m_VideoPlayer = null;
             }
+            if (m_Texture)
+                RenderTexture.ReleaseTemporary(m_Texture);
+            m_Texture = null;
             m_AlphaCurve = null;
+            m_DurationOverrideMs = 0.0f;
+            m_nFrameReadyCount = 0;
         }
         //-------------------------------------------------
         public void SetLooping(bool bLooping)
@@ -337,6 +382,7 @@ namespace GameApp.Media
         //-------------------------------------------------
         public void SetDuration(float time)
         {
+            m_DurationOverrideMs = time;
             m_DurationMs = time;
         }
         //-------------------------------------------------
@@ -378,7 +424,7 @@ namespace GameApp.Media
         public void Seek(float timeMs)
         {
             if (m_VideoPlayer)
-                m_VideoPlayer.time = timeMs;
+                m_VideoPlayer.time = timeMs * 0.001;
 
         }
         //-------------------------------------------------
@@ -424,7 +470,7 @@ namespace GameApp.Media
         //-------------------------------------------------
         public void SetPlaybackRate(float rate)
         {
-
+            if (m_VideoPlayer) m_VideoPlayer.playbackSpeed = rate;
         }
         //-------------------------------------------------
         public float GetPlaybackRate()
@@ -432,8 +478,8 @@ namespace GameApp.Media
             float result = 0.0f;
             if (m_VideoPlayer)
             {
-                result = m_VideoPlayer.frameRate;
-                if (result <= 0) result = 30;
+                result = m_VideoPlayer.playbackSpeed;
+                if (result <= 0) result = 1;
 
             }
             return result;
@@ -479,17 +525,17 @@ namespace GameApp.Media
             Texture result = null;
             if (m_VideoPlayer && GetTextureFrameCount() >= 0 && IsPlaying())
             {
-                result = m_VideoPlayer.texture;
+                result = m_Texture != null ? m_Texture : m_VideoPlayer.texture;
             }
             return result;
         }
         //-------------------------------------------------
         public int GetTextureFrameCount()
         {
-            int result = 0;
+            int result = m_nFrameReadyCount;
             if (m_VideoPlayer)
             {
-                result = (int)m_VideoPlayer.frame;
+                result = Mathf.Max(result, (int)m_VideoPlayer.frame);
             }
             return result;
         }
@@ -521,7 +567,7 @@ namespace GameApp.Media
         {
             if (m_VideoPlayer != null)
             {
-                m_DurationMs = (float)m_VideoPlayer.length*1000;
+                m_DurationMs = m_DurationOverrideMs > 0 ? m_DurationOverrideMs : (float)m_VideoPlayer.length * 1000;
                 if (m_VideoOpened && !m_AutoStartTriggered && CanPlay())
                 {
                     m_AutoStartTriggered = true;
@@ -591,6 +637,7 @@ namespace GameApp.Media
         {
             if (m_VideoPlayer)
             {
+                m_VideoPlayer.targetTexture = null;
                 GameObject.Destroy(m_VideoPlayer);
             }
             m_VideoPlayer = null;

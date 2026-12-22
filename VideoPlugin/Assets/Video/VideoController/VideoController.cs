@@ -77,6 +77,11 @@ namespace GameApp.Media
             {
                 if(strPath.CompareTo(ms_pInstance.m_vVideos[i].GetVideoPath()) == 0)
                 {
+#if UNITY_IOS && !UNITY_EDITOR
+                    var avproPlayer = ms_pInstance.m_vVideos[i] as AVProVideoPlayer;
+                    if (avproPlayer != null && avproPlayer.IsUsingUnityFallback)
+                        Debug.LogFormat("[VideoController] Reusing Unity fallback player: {0}", strPath);
+#endif
                     if (bAutoPlay && !ms_pInstance.m_vVideos[i].IsPlaying()) ms_pInstance.m_vVideos[i].Play();
                     //! 将使用者加入该播放器的引用集合
                     if (owner != 0) ms_pInstance.AddOwner(ms_pInstance.m_vVideos[i], owner);
@@ -85,13 +90,17 @@ namespace GameApp.Media
             }
             IMediaPlayer media = ms_pInstance.NewMediaPlayer();
             if (media == null) return null;
+#if UNITY_IOS && !UNITY_EDITOR
+            Debug.LogFormat("[VideoController] New AVPro player: {0}", strPath);
+#endif
             media.AddListener(ms_pInstance.OnMediaListener);
-            if (media.OpenVideoFromFile(strPath, isPersistentPath))
+            if (media.OpenVideoFromFile(strPath, isPersistentPath, bAutoPlay))
             {
                 ms_pInstance.m_vVideos.Add(media);
                 if (owner != 0) ms_pInstance.AddOwner(media, owner);
                 return media;
             }
+            ms_pInstance.FreeMediaPlayer(media);
             return null;
         }
         //------------------------------------------------------
@@ -260,13 +269,21 @@ namespace GameApp.Media
 #endif
         }
         //------------------------------------------------------
+        public static string GetMaterialDefines(IMediaPlayer player)
+        {
+#if UNITY_IOS && !UNITY_EDITOR
+            var avproPlayer = player as AVProVideoPlayer;
+            if (avproPlayer != null && avproPlayer.IsUsingUnityFallback) return null;
+#endif
+            return GetMaterialDefines();
+        }
+        //------------------------------------------------------
         IMediaPlayer NewMediaPlayer()
         {
             if (m_pVideoRoot == null) return null;
             GameObject video = new GameObject("video");
         //    video.hideFlags |= HideFlags.HideAndDontSave;
             video.transform.SetParent(m_pVideoRoot.transform);
-
 #if USE_AVPRO
             return video.AddComponent<AVProVideoPlayer>();
 #endif
@@ -352,13 +369,25 @@ namespace GameApp.Media
                 }
                 else
                 {
+                    playUrl = null;
                     loader.LoadAsset(assetName, (UnityEngine.Object asset) =>
                     {
                         TextAsset byteVideo = asset as TextAsset;
+                        if (byteVideo == null)
+                        {
+                            Debug.LogError($"加载视频资源失败：{assetName}");
+                            ResourceLoader.Destroy(loader);
+                            return;
+                        }
                         File.WriteAllBytes(avproAssetPath, byteVideo.bytes);
                         playUrl = GetAVProAssetRelastePath(assetName, hash);
                         Debug.LogFormat("[TestUIVideo] Name:{0}, SaveAt:{1}, Url:{2}", assetName, avproAssetPath, playUrl);
                     }, ResourceLoadMethod.Sync);
+
+                    if (string.IsNullOrEmpty(playUrl))
+                    {
+                        return null;
+                    }
                 }
                 //确认avpro目录下无过期文件
                 DeleteExpiredAVProFile(assetName, hash);

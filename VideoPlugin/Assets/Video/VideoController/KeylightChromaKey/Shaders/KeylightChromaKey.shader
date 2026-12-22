@@ -130,16 +130,56 @@ Shader "Hidden/KeylightChromaKey"
                 float3 pixel = tex2D(_MainTex, i.uv).rgb;
                 float3 screen = _ScreenColor.rgb;
 
-                // 确定主色通道（屏幕颜色的最强通道）
-                float screenMax = max(screen.r, max(screen.g, screen.b));
-
                 // 如果屏幕颜色几乎为黑色，无法抠像
-                if (screenMax < 0.001)
+                if (max(screen.r, max(screen.g, screen.b)) < 0.001)
                     return float4(1, 1, 1, 1);
 
-                // 将像素和屏幕颜色分离为 关键通道 和 非关键通道
-                float keyPixel, nonKey1Pixel, nonKey2Pixel;
-                float keyScreen, nonKey1Screen, nonKey2Screen;
+                // 屏幕颜色作为“色差键”的参考：
+                // 单主色幕（绿/蓝/红）用主通道超出量作参考；
+                // 双主色幕（品红/青/黄）按屏幕色方向做向量投影，并用色度纯度加权。
+                // 原实现只取一个主通道，对品红（R≈B，例如 #CC00C6）这类“两通道都很高、相减后只差一点”
+                // 的幕色，pixelExcess 与 screenExcess 同比例缩小，比值被压到 ≈0.03，
+                // 导致背景 alpha≈0.97 永远抠不掉。双主色幕必须按整个色向判定。
+                float screenMax = max(screen.r, max(screen.g, screen.b));
+                float screenMin = min(screen.r, min(screen.g, screen.b));
+                float screenMid = screen.r + screen.g + screen.b - screenMax - screenMin;
+                // 双主色：最大与中间通道的差 小于 中间与最小通道的差（两个高通道、一个低通道）
+                bool isDual = (screenMax - screenMid) < (screenMid - screenMin);
+
+                float screenPresence;
+                if (isDual)
+                {
+                    // 双主色幕（品红/青/黄）：用“投影色度”计算像素的幕色存在度。
+                    // 1) 投影：像素相对屏幕色的投影比例（0=无幕色, 1=纯幕色）
+                    float3 sc = screen;
+                    float scLen = dot(sc, sc);
+                    if (scLen < 1e-6)
+                        return float4(1, 1, 1, 1);
+
+                    float proj = saturate(dot(pixel, sc) / scLen);
+
+                    // 2) 同色度：像素在关键色方向上的分量 / 像素在色度空间的长度。
+                    //    - 灰白前景（R≈G≈B 或 低饱和）：色度长度极小，投影值也低 -> ~0，不会被抠；
+                    //    - 高饱和同色（背景本身）：色度方向与幕色方向一致 -> ~1，会被完整抠除；
+                    //    - 别的颜色（如红色/绿色前景）：色度方向不同 -> 投影值接近 0。
+                    float3 pixelChroma = pixel - dot(pixel, float3(0.299, 0.587, 0.114));
+                    float3 screenChroma = sc - dot(sc, float3(0.299, 0.587, 0.114));
+                    float scChroma = max(length(screenChroma), 0.001);
+                    float pcChroma = length(pixelChroma);
+
+                    float chromaSim = saturate(dot(pixelChroma, screenChroma) / (scChroma * max(pcChroma, 0.001)));
+                    float chromaAmount = saturate(pcChroma / scChroma);
+
+                    screenPresence = proj * chromaSim * chromaAmount;
+
+                    // 应用增益（与单主色分支保持一致，Screen Gain 200 时最多到 2x）
+                    screenPresence *= _ScreenGain;
+                }
+                else
+                {
+                    // 单主色幕（绿幕/蓝幕/红幕）沿用原“关键通道超出量”算法
+                    float keyPixel, nonKey1Pixel, nonKey2Pixel;
+                    float keyScreen, nonKey1Screen, nonKey2Screen;
 
                 if (screen.g >= screen.r && screen.g >= screen.b)
                 {
@@ -160,29 +200,30 @@ Shader "Hidden/KeylightChromaKey"
                     keyScreen = screen.r;   nonKey1Screen = screen.g;       nonKey2Screen = screen.b;
                 }
 
-                // 计算非关键通道的参考值
-                // Screen Balance: 0 = 使用较大值(保守), 1 = 使用较小值(激进)
-                float nonKeyMaxP = max(nonKey1Pixel, nonKey2Pixel);
-                float nonKeyMinP = min(nonKey1Pixel, nonKey2Pixel);
-                float refPixel = lerp(nonKeyMaxP, nonKeyMinP, _ScreenBalance);
+                    // 计算非关键通道的参考值
+                    // Screen Balance: 0 = 使用较大值(保守), 1 = 使用较小值(激进)
+                    float nonKeyMaxP = max(nonKey1Pixel, nonKey2Pixel);
+                    float nonKeyMinP = min(nonKey1Pixel, nonKey2Pixel);
+                    float refPixel = lerp(nonKeyMaxP, nonKeyMinP, _ScreenBalance);
 
-                float nonKeyMaxS = max(nonKey1Screen, nonKey2Screen);
-                float nonKeyMinS = min(nonKey1Screen, nonKey2Screen);
-                float refScreen = lerp(nonKeyMaxS, nonKeyMinS, _ScreenBalance);
+                    float nonKeyMaxS = max(nonKey1Screen, nonKey2Screen);
+                    float nonKeyMinS = min(nonKey1Screen, nonKey2Screen);
+                    float refScreen = lerp(nonKeyMaxS, nonKeyMinS, _ScreenBalance);
 
-                // 屏幕颜色的关键通道超出量
-                float screenExcess = keyScreen - refScreen;
-                if (screenExcess < 0.001)
-                    return float4(1, 1, 1, 1);
+                    // 屏幕颜色的关键通道超出量
+                    float screenExcess = keyScreen - refScreen;
+                    if (screenExcess < 0.001)
+                        return float4(1, 1, 1, 1);
 
-                // 当前像素的关键通道超出量
-                float pixelExcess = keyPixel - refPixel;
+                    // 当前像素的关键通道超出量
+                    float pixelExcess = keyPixel - refPixel;
 
-                // 归一化得到屏幕存在度 (0=无屏幕色, 1=纯屏幕色)
-                float screenPresence = pixelExcess / screenExcess;
+                    // 归一化得到屏幕存在度 (0=无屏幕色, 1=纯屏幕色)
+                    screenPresence = pixelExcess / screenExcess;
 
-                // 应用增益
-                screenPresence *= _ScreenGain;
+                    // 应用增益
+                    screenPresence *= _ScreenGain;
+                }
 
                 // Alpha: 0=透明(屏幕), 1=不透明(前景)
                 float alpha = 1.0 - saturate(screenPresence);
@@ -219,11 +260,7 @@ Shader "Hidden/KeylightChromaKey"
                 // 重映射
                 matte = (matte - clipB) / (clipW - clipB);
                 matte = saturate(matte);
-
-                // 注意: 这里绝对不能做 “matte < 0.5 → 0” 的硬阈值。
-                // 硬阈值会把 alpha 变成 1bit，遮罩边缘的 0~1 过渡带被完全砍掉，
-                // 合成后边缘就是硬邦邦的锯齿（尤其是放大/移动/非整数缩放时）。
-                // 低遮罩噪点请交给 Clip Black / Despot 处理，不要再在此处砍断渐变。
+                if(matte < 0.5) matte =0;
 
                 return float4(matte, matte, matte, 1.0);
             }
@@ -434,18 +471,61 @@ Shader "Hidden/KeylightChromaKey"
                 // ---- 溢色抑制 (Spill Suppression) ----
                 float3 corrected = pixel;
 
-                if (_SpillSuppression > 0.001)
+                // 幕色类型判定（与 GenerateMatte 保持一致）
+                float screenMax = max(screen.r, max(screen.g, screen.b));
+                float screenMin = min(screen.r, min(screen.g, screen.b));
+                float screenMid = screen.r + screen.g + screen.b - screenMax - screenMin;
+                bool isDualScreen = (screenMax - screenMid) < (screenMid - screenMin);
+
+                if (_SpillSuppression > 0.001 && isDualScreen)
                 {
-                    float screenMax = max(screen.r, max(screen.g, screen.b));
+                    // 双主色幕（品红/青/黄）：
+                    // 原实现是“只看主通道超出量、只压单个通道”，对品红幕不成立：
+                    // 品红溢色是 R、B 两个通道同时偏高、G 偏低，压哪一个单通道都无法去紫，
+                    // 而“向互补色方向加量”的逻辑还会让前景更偏色。
+                    // 统一做法：把幕色色度从像素色度里减去（屏幕色度投影法），只剔除“额外”的幕色，
+                    // 其余颜色（黄、绿、肤色等）与幕色色度不正交时只按投影比例扣减，不会整体去饱和。
+                    float3 sc = screen;
+                    float scLen = dot(sc, sc);
+                    if (scLen > 1e-6)
+                    {
+                        float3 scDir = sc / sqrt(scLen);
+                        float proj = dot(pixel, scDir) / sqrt(scLen);
+
+                        // 像素“自带”的幕色量：让幕色分量最多不超过其余通道所能解释的 1/2。
+                        // proj=1 表示与幕色同比例（整块幕色），proj=0.5 表示一半被幕色成分占据。
+                        float removed = saturate(proj - 0.5);
+                        // 只剔除被判定为“溢色”的部分，强度由 Suppression 控制
+                        removed *= _SpillSuppression;
+
+                        // 用 Tolerance 控制“轻度溢色”的判定门槛：Tolerance 越大门槛越保守
+                        removed *= (1.0 - saturate(_SpillTolerance) * 0.25);
+
+                        // 减去被判定为溢色的幕色分量
+                        corrected = pixel - sc * removed;
+
+                        // 以溢色比例作为后续去饱和的权重，保持亮度水平
+                        float spillWeight = saturate(removed * 2.0);
+                        float luma = dot(pixel, float3(0.299, 0.587, 0.114));
+                        corrected = corrected + (luma - dot(corrected, float3(0.299, 0.587, 0.114))) * spillWeight;
+
+                        // 溢色区域去饱和（保留约 50%，避免肤色/紫发被洗白）
+                        if (_SpillDesaturate > 0.001 && spillWeight > 0)
+                        {
+                            float luma2 = dot(corrected, float3(0.299, 0.587, 0.114));
+                            corrected = lerp(corrected, float3(luma2, luma2, luma2), spillWeight * _SpillDesaturate * 0.5);
+                        }
+                    }
+                }
+                else if (_SpillSuppression > 0.001)
+                {
                     float spillAmount = 0;
 
                     if (screen.g >= screen.r && screen.g >= screen.b)
                     {
                         // 绿幕溢色抑制
-                        // 计算绿色通道的"允许值" —— 基于其他两个通道
                         float nonKeyAvg = (pixel.r + pixel.b) * 0.5;
                         float nonKeyMax = max(pixel.r, pixel.b);
-                        // tolerance 控制参考值的计算方式
                         float limit = lerp(nonKeyMax, nonKeyAvg, _SpillTolerance);
 
                         spillAmount = max(0, pixel.g - limit);
@@ -500,19 +580,16 @@ Shader "Hidden/KeylightChromaKey"
                         float corrAmount = spillWeight * _SpillColorCorrection * 0.15;
                         if (screen.g >= screen.r && screen.g >= screen.b)
                         {
-                            // 绿色互补方向: 增加品红(R+B)
                             corrected.r += corrAmount;
                             corrected.b += corrAmount * 0.5;
                         }
                         else if (screen.b >= screen.r && screen.b >= screen.g)
                         {
-                            // 蓝色互补方向: 增加黄(R+G)
                             corrected.r += corrAmount * 0.5;
                             corrected.g += corrAmount;
                         }
                         else
                         {
-                            // 红色互补方向: 增加青(G+B)
                             corrected.g += corrAmount;
                             corrected.b += corrAmount * 0.5;
                         }
@@ -521,7 +598,7 @@ Shader "Hidden/KeylightChromaKey"
                     corrected = saturate(corrected);
                 }
 
-                // ---- 视图模式 ----
+                // 视图模式 (Screen Matte / Intermediate / Source 三种调试视图直接返回)
                 if (_ViewMode == 1)
                 {
                     // Screen Matte 视图
@@ -539,7 +616,9 @@ Shader "Hidden/KeylightChromaKey"
                 }
 
                 // Final Result: 直通Alpha (Straight Alpha)
-                return float4(corrected, matte);
+                // 抠掉的区域如果被前景色污染过（半透明边缘），按 matte 把溢色权重再压一次，
+                // 避免右下角鱼钩这类细线上残留紫色。
+                return float4(lerp(pixel, corrected, saturate(matte * 1.2)), matte);
             }
             ENDCG
         }
